@@ -19,7 +19,6 @@
 - AQI history: stop HA (or block it) > 2 h, reconnect, check "Buffered Entries" drains to 0 in batches and the AppDaemon log shows imports
 
 ## To build
-- Consider `api: encryption:` (needs re-pairing in HA)
 - Maybe from asucrews/halo: weather page with forecast; median of three temperature sensors
 
 ## Tidy up
@@ -28,6 +27,7 @@
 - E-Paper firmware is stale (Arduino 6.9.0, min 2025.2.0); only matters if you build it
 
 ## Done
+- 2026-12-14: API encryption added to `Halo-v1-Mine.yaml` (key in secrets), flashed, encrypted handshake verified
 - 2026-12-14: 1.3.0 flashed from this PC (WSL, ~/halo-mine). Verified: screen, colours, info page 1.3.0, refresh button reinit (one harmless SPI "already registered" error, 161 ms)
 - 2026-12-14: Display ported from `qspi_dbi` to ESPHome's `mipi_spi` (branch `feature/mipi-spi-display`, fork 1.3.0); reinit re-runs the generated init sequence; compiles clean on 2026.11.3
 - 2026-12-14: Merged `feature/display-refresh-button` into `main` (fast-forward); `Halo-v1-Mine.yaml` refs switched to `@main`
