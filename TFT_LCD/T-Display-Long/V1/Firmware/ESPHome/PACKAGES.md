@@ -5,9 +5,9 @@ history code use APIs added in 2026.11).
 
 ## Home Assistant / ESPHome dashboard config
 
-List the leaf packages once, and load the two repo-root components
-(`ws2812_bitbang` LED driver, `qspi_dbi` display driver) via
-`external_components`. Do **not** add `Halo-v1.yaml` to the `files:` list as
+List the leaf packages once, and load the repo-root `ws2812_bitbang` LED
+driver via `external_components` (the display uses ESPHome's built-in
+`mipi_spi` driver). Do **not** add `Halo-v1.yaml` to the `files:` list as
 well: it already includes Core, and Core twice gives a
 "Duplicate switch ... Startup Light Blink" error.
 
@@ -20,7 +20,7 @@ esphome:
 
 external_components:
   - source: github://wander00-1/halo@main
-    components: [ws2812_bitbang, qspi_dbi]
+    components: [ws2812_bitbang]
 
 wifi:
   ssid: !secret wifi_ssid

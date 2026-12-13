@@ -4,7 +4,7 @@ substitutions:
   # Upstream HALO release this build is based on (leave as upstream sets it).
   version: "26.7.25.2"
   # This fork's own build version; bump on each change you ship.
-  fork_version: "1.2.0"
+  fork_version: "1.3.0"
   device_description: ${name} - v${fork_version} (base ${version}).
   # Horizontal travel (px, screen is 180 wide) that counts as a page swipe.
   swipe_min_px: "35"
@@ -38,7 +38,7 @@ esphome:
 # fork (its I2C write(..., stop) API breaks on 2026.7+).
 # sy6970 remains available via github://yashmulgaonkar/esphome-components if needed.
 
-# qspi_dbi and ws2812_bitbang come from repo-root components/: a local path in
+# ws2812_bitbang comes from repo-root components/: a local path in
 # Halo-v1.yaml / Halo-v1-dev.yaml, or github:// in your device YAML.
 
 spi:
@@ -328,7 +328,9 @@ output:
 #   state_led_enable: false  # To turn off the blinking green status LED
 
 display:
-  - platform: qspi_dbi
+  # ESPHome's built-in mipi_spi driver (replaces the old qspi_dbi external
+  # component, which stops compiling in ESPHome 2027.5).
+  - platform: mipi_spi
     id: lily_display
     model: AXS15231
     spi_id: lily_spi
@@ -337,6 +339,11 @@ display:
       width: 180
     cs_pin: 12
     reset_pin: 16
+    # qspi_dbi defaults, kept so the panel behaves as before:
+    # 10 MHz bus and panel brightness register 0x51 = 0xD0.
+    data_rate: 10MHz
+    init_sequence:
+      - [0x51, 0xD0]
     rotation: 0
     auto_clear_enabled: false
 
@@ -461,7 +468,13 @@ script:
             time.year, time.month, time.day_of_month,
             time.hour, time.minute, time.second);
           id(last_display_refresh).publish_state(buf);
-          id(lily_display).reinit();
+          // mipi_spi has no reinit(): re-arm the init sequence ESPHome
+          // generated for this display and run setup() again (hardware reset,
+          // init commands, sleep out, display on: the same as at boot).
+          // The SPI bus logs "Device already registered" and keeps the
+          // existing device, which is harmless.
+          id(lily_display).set_init_sequence(mipi_spi_init_sequence, sizeof(mipi_spi_init_sequence));
+          id(lily_display).setup();
       - delay: 250ms
       - lvgl.page.show:
           id: main_page
