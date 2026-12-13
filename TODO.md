@@ -1,12 +1,10 @@
 # TODO
 
 ## Check on the device (fork 1.3.0, branch feature/mipi-spi-display)
-- Swipe between pages and touch still work
 - Leave it running > 24 h: no blank screen
 - Then merge to main, switch `Halo-v1-Mine.yaml` refs back to `@main` (components list stays `[ws2812_bitbang]`)
 
 ## Check on the device (fork 1.2.0)
-- Info page shows HALO VERSION 1.2.0
 - Startup rainbow runs ~30 s with HA down, or stops as soon as HA connects
 - Turning "Halo" off stays off
 - Open the ESPHome dashboard log viewer: ring must NOT turn off
