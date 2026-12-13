@@ -1,0 +1,45 @@
+# TODO
+
+## Before flashing 1.2.0
+- Add three secrets to HA's ESPHome `secrets.yaml`: `halo_ap_password` (8+ chars), `halo_web_username`, `halo_web_password`
+- Paste the updated `Halo-v1-Mine.yaml` into the HA ESPHome dashboard config
+
+## Check on the device (fork 1.2.0)
+- Info page shows HALO VERSION 1.2.0
+- Startup rainbow runs ~30 s with HA down, or stops as soon as HA connects
+- LED ring takes the AQI colour after boot; turning "Halo" off stays off
+- Open the ESPHome dashboard log viewer: ring must NOT turn off
+- Restart HA: ring must stay as it was
+- Night mode dims backlight and ring after sunset, restores in the morning
+- Humidity now reads much higher (raw ~45 % → ~70 % with the 8 °C offset): compare with a reference hygrometer
+- Temperature vs a reference thermometer; adjust "SEN55 Temperature Offset"
+- AQI tile: EPA colours, steadier (10-min mean); HA may raise a "unit changed" repair for Computed AQI (accept it)
+- Gas rows mostly green in clean air
+- Clock updates each minute; "--:--" before time sync
+- Web UI at http://192.168.55.112 asks for a login
+- AQI history: stop HA (or block it) > 2 h, reconnect, check "Buffered Entries" drains to 0 in batches and the AppDaemon log shows imports
+- Auto Page Rotation (off by default): turning it on alternates pages after the idle interval
+
+## To build
+- Port `qspi_dbi` display to `mipi_spi` with an equivalent of `reinit()` (qspi_dbi stops compiling in ESPHome 2027.5)
+- Consider `api: encryption:` (needs re-pairing in HA)
+- Maybe from asucrews/halo: weather page with forecast; median of three temperature sensors
+
+## Tidy up
+- Remove `refresh: 0s` / `refresh: always` from `Halo-v1-Mine.yaml` once testing is done
+- Merge `feature/display-refresh-button` into `main`, then switch both refs in `Halo-v1-Mine.yaml` to `@main`
+- Empty READMEs: `TFT_LCD/README.md`, `No_Screen/README.md`
+- E-Paper firmware is stale (Arduino 6.9.0, min 2025.2.0); only matters if you build it
+
+## Done
+- 2026-12-14: Fork 1.2.0: all REVIEW.md P1 fixes plus most P2/P3 (cd66f32, bd8ff98); compiled with ESPHome 2026.11.3 locally and from GitHub
+- 2026-12-14: Repo review written (REVIEW.md)
+- 2026-12-14: Ported from asucrews: startup rainbow fix, EPA 2024 PM2.5 top band, AQI history fill sensors (feb591a); night_mode + air_ring packages (5e68d9d)
+- 2026-12-14: Checked upstream lvgl-2026.12.9.1: only touches the PlatformIO LVGL firmware and V2; ESPHome build unchanged since July
+- 2026-11-24: ws2812_bitbang ported to ESPHome 2026.11 accessor API (bd44ac6), flashed and LED ring verified
+- 2026-11-24: airq_history action strings fixed for ESPHome 2026.11 (a7151cd), build verified
+
+## Notes
+- asucrews/halo: Core diverges heavily (mipi_spi display, own touch/device page). Cherry-pick, don't merge.
+- truffshuff/halo: 2025, old repo layout, nothing to take.
+- Upstream treats the ESPHome build as "old UI"; this fork is effectively its maintainer now.

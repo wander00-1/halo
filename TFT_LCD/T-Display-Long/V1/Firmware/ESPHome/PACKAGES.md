@@ -33,6 +33,7 @@ wifi:
 
 web_server:
   auth:
+    type: digest
     username: !secret halo_web_username
     password: !secret halo_web_password
 
