@@ -34,7 +34,8 @@ jobs:
           if [ -n "${{ github.event.inputs.version }}" ]; then
             version="${{ github.event.inputs.version }}"
           else
-            version=$(awk '/substitutions:/ {found=1} found && /version:/ {print $2; exit}' \
+            # This fork's own version (fork_version), not the upstream base version.
+            version=$(awk '/^ *fork_version:/ {print $2; exit}' \
               TFT_LCD/T-Display-Long/V1/Firmware/ESPHome/Halo-v1-Core.yaml | tr -d '"')
           fi
           if [ -z "${version}" ]; then
@@ -58,7 +59,8 @@ jobs:
           python-version: '3.12'
 
       - name: Install ESPHome
-        run: pip install "esphome==2026.7.2"
+        # ws2812_bitbang and airq_history need 2026.11+.
+        run: pip install "esphome==2026.11.3"
 
       - name: Build Firmware
         working-directory: TFT_LCD/T-Display-Long/V1/Firmware/ESPHome

@@ -7,8 +7,10 @@ halo_sensor_history:
   ha_url: "http://homeassistant.local:8123"
   ha_token: !secret ha_token
   event_type: esphome.aqi_history_batch
-  # Optional: only accept events from this ESPHome name substitution.
-  # device_filter: halo
+  # Optional: only accept events from one device (its ESPHome node name).
+  # device_filter: halo-v1-79e1bc
+  # Seconds to wait for the rest of a flush before importing what arrived.
+  # flush_timeout: 120
   statistic_id: sensor.halo_computed_aqi
   # Optionally map the rest of the batch keys:
   # statistic_id_co2: sensor.halo_co2

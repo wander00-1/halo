@@ -3,3 +3,5 @@
 # You can modify this file to suit your needs.
 /.esphome/
 /secrets.yaml
+# Personal device config (device name, IP); kept local, copied into HA.
+/Halo-v1-Mine.yaml
