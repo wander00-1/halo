@@ -500,7 +500,10 @@ script:
     then:
       - lvgl.label.update:
           id: info_esphome_value
-          text: !lambda 'return id(esphome_version).state.c_str();'
+          # Screen shows just "2026.11.3"; the HA entity keeps the config hash.
+          text: !lambda |-
+            const std::string &v = id(esphome_version).state;
+            return v.substr(0, v.find(" ("));
       - lvgl.widget.update:
           id: info_debug_switch
           state:
