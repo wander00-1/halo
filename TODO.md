@@ -1,10 +1,7 @@
 # TODO
 
 ## Check on the device (fork 1.3.0, branch feature/mipi-spi-display)
-- Info page shows HALO VERSION 1.3.0
-- Screen comes up normally: colours, orientation, no offset or garbage at the edges
 - Swipe between pages and touch still work
-- Press the display refresh button: screen blinks back with the main page, "Last Display Refresh" updates; log shows one "Device already registered" error (expected)
 - Leave it running > 24 h: no blank screen
 - Then merge to main, switch `Halo-v1-Mine.yaml` refs back to `@main` (components list stays `[ws2812_bitbang]`)
 
@@ -33,6 +30,7 @@
 - E-Paper firmware is stale (Arduino 6.9.0, min 2025.2.0); only matters if you build it
 
 ## Done
+- 2026-12-14: 1.3.0 flashed from this PC (WSL, ~/halo-mine). Verified: screen, colours, info page 1.3.0, refresh button reinit (one harmless SPI "already registered" error, 161 ms)
 - 2026-12-14: Display ported from `qspi_dbi` to ESPHome's `mipi_spi` (branch `feature/mipi-spi-display`, fork 1.3.0); reinit re-runs the generated init sequence; compiles clean on 2026.11.3
 - 2026-12-14: Merged `feature/display-refresh-button` into `main` (fast-forward); `Halo-v1-Mine.yaml` refs switched to `@main`
 - 2026-12-14: 1.2.0 installed from HA. Verified: page rotation, AQI-coloured LED ring, Computed AQI unit-change repair accepted
