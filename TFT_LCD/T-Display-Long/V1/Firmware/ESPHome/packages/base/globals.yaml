@@ -1,4 +1,4 @@
-# Shared globals used by feature packages (history, page rotation, OTA helpers).
+# Shared globals used by Core and the feature packages.
 
 globals:
   - id: boot_complete
@@ -9,14 +9,6 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
-  - id: page_rotation_AirQ_enabled
-    type: bool
-    restore_value: yes
-    initial_value: "true"
-  - id: page_rotation_AirQ_order
-    type: int
-    restore_value: yes
-    initial_value: "1"
 
 esphome:
   on_boot:

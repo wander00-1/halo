@@ -4,10 +4,15 @@ substitutions:
   # Upstream HALO release this build is based on (leave as upstream sets it).
   version: "26.7.25.2"
   # This fork's own build version; bump on each change you ship.
-  fork_version: "1.1.0"
+  fork_version: "1.2.0"
   device_description: ${name} - v${fork_version} (base ${version}).
   # Horizontal travel (px, screen is 180 wide) that counts as a page swipe.
   swipe_min_px: "35"
+  # Label colours for good / fair / poor / bad readings.
+  c_good: "0x00FF00"
+  c_fair: "0xFFFF00"
+  c_poor: "0xFF8000"
+  c_bad: "0xFF0000"
 
 # Project metadata must live here (not only in Halo-v1.yaml) so HA devices that
 # pull leaf packages without Halo-v1.yaml still report the HALO release version.
@@ -33,10 +38,8 @@ esphome:
 # fork (its I2C write(..., stop) API breaks on 2026.7+).
 # sy6970 remains available via github://yashmulgaonkar/esphome-components if needed.
 
-external_components:
-  - source: github://wander00-1/halo@feature/display-refresh-button
-    components: [qspi_dbi]
-    refresh: always
+# qspi_dbi and ws2812_bitbang come from repo-root components/: a local path in
+# Halo-v1.yaml / Halo-v1-dev.yaml, or github:// in your device YAML.
 
 spi:
   id: lily_spi
@@ -50,10 +53,12 @@ spi:
 
 captive_portal:
 
+# Wi-Fi and BLE share one radio: a scan window at or below ~600 ms keeps Wi-Fi
+# (and the LED ring's frame timing) healthy. 1100/1100 ms starved Wi-Fi.
 esp32_ble_tracker:
   scan_parameters:
-    interval: 1100ms
-    window: 1100ms
+    interval: 320ms
+    window: 300ms
     active: true
 
 bluetooth_proxy:
@@ -156,12 +161,12 @@ select:
   - platform: template
     name: Display Temperature Unit
     id: display_temperature_unit
-    entity_category: "Config"
+    entity_category: "config"
     options:
      - "Fahrenheit"
      - "Celsius"
      - "Kelvin"
-    initial_option: "Fahrenheit"
+    initial_option: "Celsius"
     restore_value: true
     optimistic: true
     on_value:
@@ -170,13 +175,25 @@ select:
           value: "true"
 
 interval:
-  - interval: 30min
+  - interval: 1min
     then:
-      - logger.log:
-          level: WARN
-          tag: display_health
-          format: "Preventive display reinit"
-      - script.execute: script_refresh_display
+      - if:
+          condition:
+            lambda: |-
+              static uint32_t last_ms = millis();
+              const uint32_t mins = (uint32_t) id(display_reinit_interval).state;
+              if (mins == 0 || millis() - last_ms < mins * 60000UL) {
+                if (mins == 0) last_ms = millis();
+                return false;
+              }
+              last_ms = millis();
+              return true;
+          then:
+            - logger.log:
+                level: WARN
+                tag: display_health
+                format: "Preventive display reinit"
+            - script.execute: script_refresh_display
 
   - interval: 10s
     then:    
@@ -194,9 +211,19 @@ interval:
               id: wifi_stat
               text_color: my_red
 
+  # Redraw the clock only when the minute changes (each redraw is a QSPI flush).
   - interval: 1s
     then:
-      - script.execute: time_update
+      - if:
+          condition:
+            lambda: |-
+              static int last_minute = -1;
+              auto now = id(ha_time).now();
+              if (!now.is_valid() || now.minute == last_minute) return false;
+              last_minute = now.minute;
+              return true;
+          then:
+            - script.execute: time_update
 
   # Return from the info page to main_page after a period with no touches.
   - interval: 1s
@@ -210,32 +237,39 @@ interval:
           then:
             - lvgl.page.show: main_page
 
-  # Startup rainbow while HA is not connected: 30 s of rainbow, then off.
-  # cycleCounter: 0..29 = rainbow running, 30 = turn off, 31+ = done.
-  # api.on_client_connected sets it to 31 so this never touches the light
-  # after HA has connected once.
+  # Startup rainbow for 30 s while Home Assistant is not connected.
+  # cycleCounter: 0..29 = rainbow, 30 = finish, 31 = done (never touched again).
+  # Finishes early when HA connects or "Startup Light Blink" is off. Finishing
+  # turns the ring off and leaves a white colour so HA's next turn_on isn't
+  # pure blue. The air quality ring waits for this (cycleCounter > 30).
   - interval: 1s
     then:
       - if:
           condition:
-            - binary_sensor.is_off: ink_ha_connected
-            - switch.is_on: startup_light_blink
-            - lambda: 'return id(cycleCounter) <= 30;'
+            lambda: 'return id(cycleCounter) <= 30;'
           then:
             - if:
                 condition:
-                  lambda: 'return id(cycleCounter) == 0;'
+                  lambda: |-
+                    auto *api = esphome::api::global_api_server;
+                    return id(startup_light_blink).state && !(api != nullptr && api->is_connected(true));
                 then:
-                  - light.turn_on:
-                      id: rgb_light
-                      effect: "Addressable Rainbow"
+                  - if:
+                      condition:
+                        lambda: 'return id(cycleCounter) == 0;'
+                      then:
+                        - light.turn_on:
+                            id: rgb_light
+                            effect: "Addressable Rainbow"
+                  - lambda: 'id(cycleCounter) += 1;'
+                else:
+                  - lambda: 'id(cycleCounter) = 30;'
             - if:
                 condition:
                   lambda: 'return id(cycleCounter) == 30;'
                 then:
                   - light.turn_off:
                       id: rgb_light
-                  # Leave a white color state so the next HA turn_on isn't pure blue.
                   - light.turn_on:
                       id: rgb_light
                       brightness: 0%
@@ -245,27 +279,21 @@ interval:
                       effect: "None"
                   - light.turn_off:
                       id: rgb_light
-            - lambda: 'id(cycleCounter) += 1;'
+                  - lambda: 'id(cycleCounter) = 31;'
 
 api:
   # Required for airq_history flush (HomeassistantActionRequest / send_homeassistant_action).
   homeassistant_services: true
+  # Runs for every API client, including the ESPHome dashboard's log viewer, so
+  # only react to Home Assistant. Never touches the LED ring.
   on_client_connected:
-      - delay: 1s
-      - light.turn_off: rgb_light
-      # Seed a known RGB (white) while off so HA doesn't default the next turn_on to blue.
-      - light.turn_on:
-          id: rgb_light
-          brightness: 0%
-          red: 100%
-          green: 100%
-          blue: 100%
-          effect: "None"
-      - light.turn_off: rgb_light
-      - lambda: 'id(cycleCounter) = 31;'  # startup rainbow finished
-      # Flush offline AQI history buffer when HA reconnects (airq_history package).
-      - delay: 4s
-      - script.execute: flush_aqi_history
+    - if:
+        condition:
+          lambda: 'return client_info.find("Home Assistant") != std::string::npos;'
+        then:
+          # Flush the offline AQI history buffer (airq_history package).
+          - delay: 5s
+          - script.execute: flush_aqi_history
   services:
     #Co2 Calibration Service
     - service: calibrate_co2_value
@@ -371,7 +399,9 @@ web_server:
 
 image:
   - platform: file
-    file: https://yashmulgaonkar.github.io/assets/YM.png
+    # Vendored copy of https://yashmulgaonkar.github.io/assets/YM.png so builds
+    # don't depend on that site. Resolved next to this file in remote packages.
+    file: images/YM.png
     id: ym_logo
     resize: 25x25
     type: RGB565
@@ -470,6 +500,7 @@ script:
           text: !lambda |-
             static char time_buf[17];
             auto now = id(ha_time).now();
+            if (!now.is_valid()) return "--:--";
             bool is_pm = now.hour >= 12;
             int hour_12 = now.hour % 12;
             if (hour_12 == 0) {
@@ -509,6 +540,20 @@ script:
           id(scd40).write_command((uint16_t) 0x21B1); // start periodic measurement
 
 number:
+  # Preventive panel reinit against long-uptime blanking; 0 turns it off.
+  - platform: template
+    name: "Display Reinit Interval"
+    id: display_reinit_interval
+    icon: mdi:monitor-shimmer
+    restore_value: true
+    initial_value: 30
+    min_value: 0
+    max_value: 240
+    step: 5
+    unit_of_measurement: "min"
+    entity_category: "config"
+    optimistic: true
+    mode: box
   - platform: template
     name: "Info Page Timeout"
     id: info_page_timeout
@@ -527,9 +572,9 @@ number:
     id: sen55_temperature_offset
     restore_value: true
     initial_value: 6.0
-    min_value: -70.0
-    max_value: 70.0
-    entity_category: "CONFIG"
+    min_value: -10.0
+    max_value: 15.0
+    entity_category: "config"
     unit_of_measurement: "°C"
     optimistic: true
     update_interval: never
@@ -540,9 +585,9 @@ number:
     id: sen55_humidity_offset
     restore_value: true
     initial_value: 0
-    min_value: -70.0
-    max_value: 70.0
-    entity_category: "CONFIG"
+    min_value: -20.0
+    max_value: 20.0
+    entity_category: "config"
     unit_of_measurement: "%"
     optimistic: true
     update_interval: never
@@ -555,7 +600,7 @@ number:
     initial_value: 0
     min_value: -1.0
     max_value: 1.0
-    entity_category: "CONFIG"
+    entity_category: "config"
     unit_of_measurement: "ppm"
     optimistic: true
     update_interval: never
@@ -599,13 +644,28 @@ sensor:
   - platform: template
     name: "Computed AQI"
     id: computed_halo_aqi
-    unit_of_measurement: "AQI"
+    # HA's aqi device class takes no unit.
     accuracy_decimals: 0
     device_class: "aqi"
     state_class: "measurement"
-    update_interval: never  # We'll update it manually
+    update_interval: never  # published from pm_2_5 below
+    on_value:
+      - lvgl.label.update:
+          id: aqi_value
+          text: !lambda |-
+            static char buffer[10];
+            if (x >= 500) return " 500+";
+            snprintf(buffer, sizeof(buffer), " %d", (int) x);
+            return buffer;
+      - lvgl.widget.update:
+          id: aqi_widget
+          # EPA AQI category colours.
+          bg_color: !lambda |-
+            return lv_color_hex(x <= 50 ? 0x00E400 : x <= 100 ? 0xFFFF00 : x <= 150 ? 0xFF7E00 :
+                                x <= 200 ? 0xFF0000 : x <= 300 ? 0x8F3F97 : 0x7E0023);
 
-  # Native US EPA NowCast alongside the on-device EPA PM2.5 AQI used by the UI.
+  # ESPHome's aqi platform: AQI from the current PM2.5 and PM10 readings (the
+  # higher of the two), not a true NowCast. Name kept so HA history carries over.
   - platform: aqi
     name: "NowCast AQI"
     id: nowcast_aqi
@@ -627,33 +687,8 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%d", (int)x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 600;"
-              then:
-                - lvgl.label.update:
-                    id: co2_value
-                    text_color: my_green                     
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 1000;"
-                    then:
-                      - lvgl.label.update:
-                          id: co2_value
-                          text_color: my_yellow                         
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 1500;"
-                          then:
-                            - lvgl.label.update:
-                                id: co2_value
-                                text_color: my_orange                                 
-                          else:
-                            - lvgl.label.update:
-                                id: co2_value
-                                text_color: my_red                                                                              
+              text_color: !lambda |-
+                return lv_color_hex(x <= 600 ? ${c_good} : x <= 1000 ? ${c_fair} : x <= 1500 ? ${c_poor} : ${c_bad});
     # Default off; toggle via "CO2 Auto Calibration" switch (ASC script).
     automatic_self_calibration: false
     update_interval: 10s
@@ -661,6 +696,19 @@ sensor:
     i2c_id: lily_i2c
     ambient_pressure_compensation_source: bme280pressure
 
+  # MiCS-4514: ESPHome takes the sensor's resistances at the first reading after
+  # boot as its baseline and turns each reading into a ratio r against it
+  # (reducing gases lower r; NO2 raises its own ratio). Every "ppm" below is a
+  # fixed curve of that one ratio, so the values are relative to the air at
+  # boot, not absolute. Colours therefore mark how far r has moved:
+  #   green  r > 0.9   (under ~10% change)
+  #   yellow r > 0.7
+  #   orange r > 0.5
+  #   red    r <= 0.5  (resistance halved)
+  # Thresholds are each curve evaluated at r = 0.9 / 0.7 / 0.5
+  # (CO 4.2/r^1.2, H2 0.85/r^1.75, ethanol 1.52/r^1.55, NH3 0.9/r^4.6,
+  # CH4 630/r^4.4). H2, ethanol, NH3 and CH4 read 0 near the baseline; CH4 jumps
+  # straight to ~1000 once r < 0.9.
   - platform: mics_4514
     id: mics4514
     nitrogen_dioxide:
@@ -676,33 +724,9 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.02f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 0.03;"  # Safe level typical indoors (ppm)
-              then:
-                - lvgl.label.update:
-                    id: no2_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 0.06;"  # Slightly elevated level (ppm)
-                    then:
-                      - lvgl.label.update:
-                          id: no2_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 0.1;"  # Moderately high level (ppm)
-                          then:
-                            - lvgl.label.update:
-                                id: no2_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: no2_value
-                                text_color: my_red  # High level, unsafe indoors (ppm)                          
+              # Above the offset-adjusted baseline: ~ratio 1.2 / 1.4 / 1.6.
+              text_color: !lambda |-
+                return lv_color_hex(x <= 0.03 ? ${c_good} : x <= 0.06 ? ${c_fair} : x <= 0.1 ? ${c_poor} : ${c_bad});
     carbon_monoxide:
       name: Carbon Monoxide
       id: "co"
@@ -714,33 +738,9 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.02f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 15;"
-              then:
-                - lvgl.label.update:
-                    id: co_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 30;"
-                    then:
-                      - lvgl.label.update:
-                          id: co_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 36;"
-                          then:
-                            - lvgl.label.update:
-                                id: co_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: co_value
-                                text_color: my_red                      
+              # 4.2 at the boot baseline.
+              text_color: !lambda |-
+                return lv_color_hex(x <= 4.75 ? ${c_good} : x <= 6.55 ? ${c_fair} : x <= 9.65 ? ${c_poor} : ${c_bad});
     hydrogen:
       name: Hydrogen
       id: "h2"
@@ -752,33 +752,8 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.02f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 0.4;"  # Safe level typical indoors
-              then:
-                - lvgl.label.update:
-                    id: h2_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 1.0;"  # Slightly elevated level
-                    then:
-                      - lvgl.label.update:
-                          id: h2_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 2.0;"  # Moderately high level
-                          then:
-                            - lvgl.label.update:
-                                id: h2_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: h2_value
-                                text_color: my_red  # High level, unsafe indoors                       
+              text_color: !lambda |-
+                return lv_color_hex(x <= 1.02 ? ${c_good} : x <= 1.60 ? ${c_fair} : x <= 2.86 ? ${c_poor} : ${c_bad});
     methane:
       name: Methane
       id: "ch4"
@@ -788,27 +763,10 @@ sensor:
               id: ch4_value
               text: !lambda |-
                 static char buffer[10];
-                snprintf(buffer, sizeof(buffer), "%.02f", x);
+                snprintf(buffer, sizeof(buffer), "%.0f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 2.0;"  # Typical safe level
-              then:
-                - lvgl.label.update:
-                    id: ch4_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 10.0;"  # Elevated but not critical
-                    then:
-                      - lvgl.label.update:
-                          id: ch4_value
-                          text_color: my_yellow
-                    else:
-                      - lvgl.label.update:
-                          id: ch4_value
-                          text_color: my_red  # Critical level                                        
+              text_color: !lambda |-
+                return lv_color_hex(x < 1000 ? ${c_good} : x <= 3020 ? ${c_fair} : x <= 13300 ? ${c_poor} : ${c_bad});
     ethanol:
       name: Ethanol
       id: "ethanol"
@@ -820,33 +778,9 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.02f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 0.5;"  # Safe level
-              then:
-                - lvgl.label.update:
-                    id: ethanol_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 1.5;"  # Slightly elevated
-                    then:
-                      - lvgl.label.update:
-                          id: ethanol_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 3.0;"  # Moderate level
-                          then:
-                            - lvgl.label.update:
-                                id: ethanol_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: ethanol_value
-                                text_color: my_red  # High level                       
+              # Reads 1.52 right at the baseline (r = 1.0), so that stays green.
+              text_color: !lambda |-
+                return lv_color_hex(x <= 1.79 ? ${c_good} : x <= 2.65 ? ${c_fair} : x <= 4.45 ? ${c_poor} : ${c_bad});
     ammonia:
       name: Ammonia
       id: "nh3"
@@ -858,50 +792,26 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.02f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x <= 0.5;"  # Safe level typical indoors
-              then:
-                - lvgl.label.update:
-                    id: nh3_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 1.0;"  # Slightly elevated level
-                    then:
-                      - lvgl.label.update:
-                          id: nh3_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 2.0;"  # Moderately high level
-                          then:
-                            - lvgl.label.update:
-                                id: nh3_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: nh3_value
-                                text_color: my_red  # High level, unsafe indoors                            
+              text_color: !lambda |-
+                return lv_color_hex(x <= 1.46 ? ${c_good} : x <= 4.65 ? ${c_fair} : x <= 21.8 ? ${c_poor} : ${c_bad});
     update_interval: 10s
     i2c_id: lily_i2c
     address: 0x75
 
+  # Raw BME280 readings (board-heated, uncorrected). The room temperature and
+  # humidity shown on screen come from the corrected SEN55 values.
   - platform: bme280_i2c
     i2c_id: lily_i2c
     temperature:
       name: "BME280 Temperature"
       oversampling: 2x
-      # filters:
-      #   - lambda: |-
-      #       return x;  
+      entity_category: "diagnostic"
     pressure:
       name: "BME280 Pressure"
       id: bme280pressure
     humidity:
-      name: "BME280 Humidity"    
+      name: "BME280 Humidity"
+      entity_category: "diagnostic"
 
   - platform: sen5x
     id: sen55
@@ -911,7 +821,7 @@ sensor:
     address: 0x69
     update_interval: 10s
     # store_baseline defaults to true; acceleration_mode defaults to low (RH/T).
-    # Do not nest those under voc/nox — they are platform-level only.
+    # Do not nest those under voc/nox; they are platform-level only.
     pm_1_0:
       name: "PM <1µm Weight concentration"
       id: pm_1_0
@@ -923,7 +833,7 @@ sensor:
               text: !lambda |-
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.01f", x);
-                return buffer;          
+                return buffer;
     pm_2_5:
       name: "PM <2.5µm Weight concentration"
       id: pm_2_5
@@ -936,76 +846,37 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.01f", x);
                 return buffer;
-          - lvgl.label.update:
-              id: aqi_value
-              text: !lambda |-
-                float val = x; // PM2.5 value
-                float aqi = 0.0;
+          # US EPA PM2.5 AQI (2024 breakpoints) from a 10-minute mean, so the
+          # tile doesn't jump with every 10 s reading. EPA truncates the
+          # concentration to 0.1 µg/m³ and rounds the index.
+          - lambda: |-
+              if (std::isnan(x)) return;
+              static float win[60];
+              static uint8_t n = 0, pos = 0;
+              win[pos] = x;
+              pos = (pos + 1) % 60;
+              if (n < 60) n++;
+              float sum = 0;
+              for (uint8_t i = 0; i < n; i++) sum += win[i];
+              const float c = floorf(sum / n * 10.0f) / 10.0f;
 
-                if (val <= 9.0) {
-                  aqi = ((50.0 - 0.0) / (9.0 - 0.0)) * (val - 0.0) + 0.0;
-                } else if (val <= 35.4) {
-                  aqi = ((100.0 - 51.0) / (35.4 - 9.1)) * (val - 9.1) + 51.0;
-                } else if (val <= 55.4) {
-                  aqi = ((150.0 - 101.0) / (55.4 - 35.5)) * (val - 35.5) + 101.0;
-                } else if (val <= 125.4) {
-                  aqi = ((200.0 - 151.0) / (125.4 - 55.5)) * (val - 55.5) + 151.0;
-                } else if (val <= 225.4) {
-                  aqi = ((300.0 - 201.0) / (225.4 - 125.5)) * (val - 125.5) + 201.0;
-                } else if (val <= 325.4) {
-                  // EPA 2024 top band: 225.5-325.4 ug/m3 -> 301-500
-                  aqi = ((500.0 - 301.0) / (325.4 - 225.5)) * (val - 225.5) + 301.0;
-                } else if (val <= 500.4) {
-                  aqi = 500.0;  // beyond the AQI scale
-                } else {
-                  return "EVAC";
+              struct Bp { float c_lo, c_hi, i_lo, i_hi; };
+              static const Bp bps[] = {
+                {0.0f,   9.0f,   0.0f,   50.0f},
+                {9.1f,   35.4f,  51.0f,  100.0f},
+                {35.5f,  55.4f,  101.0f, 150.0f},
+                {55.5f,  125.4f, 151.0f, 200.0f},
+                {125.5f, 225.4f, 201.0f, 300.0f},
+                {225.5f, 325.4f, 301.0f, 500.0f},
+              };
+              float aqi = 500.0f;  // above 325.4 µg/m³ is beyond the scale
+              for (const auto &b : bps) {
+                if (c <= b.c_hi) {
+                  aqi = (b.i_hi - b.i_lo) / (b.c_hi - b.c_lo) * (std::max(c, b.c_lo) - b.c_lo) + b.i_lo;
+                  break;
                 }
-
-                static char buffer[10];
-                snprintf(buffer, sizeof(buffer), " %d", (int)aqi);
-                return buffer;
-
-          - lvgl.widget.update:
-              id: aqi_widget
-              bg_color: !lambda |-
-                float val = x; // PM2.5 value
-                float aqi = 0.0;
-
-                if (val <= 9.0) {
-                  aqi = ((50.0 - 0.0) / (9.0 - 0.0)) * (val - 0.0) + 0.0;
-                } else if (val <= 35.4) {
-                  aqi = ((100.0 - 51.0) / (35.4 - 9.1)) * (val - 9.1) + 51.0;
-                } else if (val <= 55.4) {
-                  aqi = ((150.0 - 101.0) / (55.4 - 35.5)) * (val - 35.5) + 101.0;
-                } else if (val <= 125.4) {
-                  aqi = ((200.0 - 151.0) / (125.4 - 55.5)) * (val - 55.5) + 151.0;
-                } else if (val <= 225.4) {
-                  aqi = ((300.0 - 201.0) / (225.4 - 125.5)) * (val - 125.5) + 201.0;
-                } else if (val <= 325.4) {
-                  // EPA 2024 top band: 225.5-325.4 ug/m3 -> 301-500
-                  aqi = ((500.0 - 301.0) / (325.4 - 225.5)) * (val - 225.5) + 301.0;
-                } else if (val <= 500.4) {
-                  aqi = 500.0;  // beyond the AQI scale
-                } else {
-                  aqi = 500.0;
-                }
-                id(computed_halo_aqi).publish_state((int)aqi);
-
-                // Return color based on AQI
-                if (aqi <= 50) {
-                  return lv_color_hex(0x76fa76); // Green
-                } else if (aqi <= 100) {
-                  return lv_color_hex(0xFFFF00); // Yellow
-                } else if (aqi <= 150) {
-                  return lv_color_hex(0xFFA500); // Orange
-                } else if (aqi <= 200) {
-                  return lv_color_hex(0xFF0000); // Red
-                } else if (aqi <= 300) {
-                  return lv_color_hex(0x800080); // Purple
-                } else {
-                  return lv_color_hex(0x800000); // Maroon
-                }        
-
+              }
+              id(computed_halo_aqi).publish_state(roundf(aqi));
     pm_4_0:
       name: "PM <4µm Weight concentration"
       id: pm_4_0
@@ -1017,7 +888,7 @@ sensor:
               text: !lambda |-
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.01f", x);
-                return buffer;       
+                return buffer;
     pm_10_0:
       name: "PM <10µm Weight concentration"
       id: pm_10_0
@@ -1029,7 +900,7 @@ sensor:
               text: !lambda |-
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%.01f", x);
-                return buffer;       
+                return buffer;
     temperature:
       name: "SEN55 Temperature"
       id: sen55_temperature
@@ -1047,10 +918,10 @@ sensor:
                     text: !lambda |-
                       auto unit = id(display_temperature_unit).current_option();
                       if (unit == "Fahrenheit")
-                        return "\u00B0F";
+                        return "°F";
                       else if (unit == "Kelvin")
                         return "K";
-                      return "\u00B0C";
+                      return "°C";
                 - globals.set:
                     id: temp_unit_changed
                     value: "false"
@@ -1066,38 +937,29 @@ sensor:
                 else
                   snprintf(buffer, sizeof(buffer), "%.01f", x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x >= 18 && x <= 24;"  # Comfortable temperature range (°C)
-              then:
-                - lvgl.label.update:
-                    id: temperature_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return (x > 24 && x <= 27) || (x >= 16 && x < 18);"  # Slightly uncomfortable (°C)
-                    then:
-                      - lvgl.label.update:
-                          id: temperature_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return (x > 27 && x <= 30) || (x >= 10 && x < 16);"  # Moderately uncomfortable (°C)
-                          then:
-                            - lvgl.label.update:
-                                id: temperature_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: temperature_value
-                                text_color: my_red  # Extreme discomfort or unsafe (°C)
+              # Comfort bands in °C: 18-24 good, 16-27 fair, 10-30 poor.
+              text_color: !lambda |-
+                return lv_color_hex((x >= 18 && x <= 24) ? ${c_good} :
+                                    (x >= 16 && x <= 27) ? ${c_fair} :
+                                    (x >= 10 && x <= 30) ? ${c_poor} : ${c_bad});
     humidity:
       name: "SEN55 Humidity"
       id: sen55_humidity
       filters:
-        - lambda: return x - id(sen55_humidity_offset).state;
+        # The SEN55 measures RH at its own (board-heated) temperature. Shift it
+        # to the corrected room temperature by keeping the vapour pressure
+        # constant (Magnus formula), then apply the user offset. A plain RH
+        # offset can't do this: the error grows with RH.
+        - lambda: |-
+            const float t_room = id(sen55_temperature).state;
+            const float t_off = id(sen55_temperature_offset).state;
+            float rh = x;
+            if (!std::isnan(t_room) && !std::isnan(t_off)) {
+              auto es = [](float t) { return 6.112f * expf(17.62f * t / (243.12f + t)); };
+              rh = x * es(t_room + t_off) / es(t_room);
+            }
+            rh -= id(sen55_humidity_offset).state;
+            return std::min(std::max(rh, 0.0f), 100.0f);
       accuracy_decimals: 0
       on_value:
         then:
@@ -1107,38 +969,18 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%d", (int)x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x >= 30 && x <= 50;"  # Optimal indoor comfort range (%)
-              then:
-                - lvgl.label.update:
-                    id: rh_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return (x > 50 && x <= 60) || (x >= 20 && x < 30);"  # Slightly out of comfort range (%)
-                    then:
-                      - lvgl.label.update:
-                          id: rh_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return (x > 60 && x <= 70) || (x >= 10 && x < 20);"  # Moderately uncomfortable (%)
-                          then:
-                            - lvgl.label.update:
-                                id: rh_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: rh_value
-                                text_color: my_red  # Very uncomfortable or potentially hazardous (%)                             
-    voc:
+              # EPA/ASHRAE indoor guidance: 30-60 % good.
+              text_color: !lambda |-
+                return lv_color_hex((x >= 30 && x <= 60) ? ${c_good} :
+                                    (x >= 20 && x <= 70) ? ${c_fair} :
+                                    (x >= 10 && x <= 80) ? ${c_poor} : ${c_bad});
+    voc_index:
       name: "SEN55 VOC"
       id: sen55_voc
       algorithm_tuning:
-        #https://sensirion.com/media/documents/25AB572C/62B463AA/Sensirion_Engineering_Guidelines_SEN5x.pdf
+        # Sensirion defaults except learning times: 72 h instead of 12 h, so
+        # the index adapts more slowly to a slowly drifting room baseline.
+        # https://sensirion.com/media/documents/25AB572C/62B463AA/Sensirion_Engineering_Guidelines_SEN5x.pdf
         index_offset: 100
         learning_time_offset_hours: 72
         learning_time_gain_hours: 72
@@ -1154,34 +996,9 @@ sensor:
                 static char buffer[10];
                 snprintf(buffer, sizeof(buffer), "%3d", (int)x);
                 return buffer;
-          - if:
-              condition:
-                lambda: "return x < 150;"
-              then:
-                - lvgl.label.update:
-                    id: voc_value
-                    text_color: my_green
-              else:
-                - if:
-                    condition:
-                      lambda: "return x <= 250;"
-                    then:
-                      - lvgl.label.update:
-                          id: voc_value
-                          text_color: my_yellow
-                    else:
-                      - if:
-                          condition:
-                            lambda: "return x <= 400;"
-                          then:
-                            - lvgl.label.update:
-                                id: voc_value
-                                text_color: my_orange
-                          else:
-                            - lvgl.label.update:
-                                id: voc_value
-                                text_color: my_red
-    nox:
+              text_color: !lambda |-
+                return lv_color_hex(x < 150 ? ${c_good} : x <= 250 ? ${c_fair} : x <= 400 ? ${c_poor} : ${c_bad});
+    nox_index:
       name: "SEN55 NOX"
       id: sen55_nox
 
@@ -1655,7 +1472,7 @@ lvgl:
             long_mode: WRAP
             x: -51
             y: 12
-            text: "000.0"               
+            text: "000"               
         - label:
             id: voc_units
             align: RIGHT_MID

@@ -1,3 +1,8 @@
+# WARNING (wander00-1 fork): the manifests below are upstream's. HA compares
+# their version with this fork's and offers upstream's stock firmware as an
+# "update"; installing it replaces the fork. Not included by default. Only use
+# it with substitutions pointing at a manifest this fork publishes.
+#
 # Stable / Beta OTA channel select (AIR-1 pattern).
 # Uses http_request update against GitHub Pages manifests.
 # Beta URL may 404 until a beta pipeline publishes firmware-beta/manifest.json.

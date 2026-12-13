@@ -1,6 +1,9 @@
-# Offline AQI history buffer (PSRAM ring). Flush on HA reconnect via
-# script flush_aqi_history (wired from Halo-v1-Core api.on_client_connected).
-# Adapted from community modular work; HALO uses ha_time (not SNTP).
+# Offline AQI history buffer (PSRAM ring). Samples only while Home Assistant
+# is not connected; on HA reconnect (api.on_client_connected in Core) the
+# buffer is sent as esphome.aqi_history_batch events, oldest first, in paced
+# batches. Entries leave the buffer only once their batch has been handed to
+# the API; if HA drops mid-flush the rest stays buffered for next time.
+# Ingest with HomeAssistant/AppDaemon/apps/halo_sensor_history.py.
 
 globals:
   - id: aqi_history_values
@@ -15,6 +18,7 @@ globals:
     type: uint16_t
     restore_value: no
     initial_value: "0"
+  # Next slot to write. The oldest entry is (head + buf_size - count) % buf_size.
   - id: aqi_history_head
     type: uint16_t
     restore_value: no
@@ -31,6 +35,26 @@ globals:
     type: uint32_t
     restore_value: no
     initial_value: "0"
+  # Per-flush bookkeeping sent with every batch so the importer can collect a
+  # whole flush before writing hourly statistics.
+  - id: aqi_history_flush_id
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+  - id: aqi_history_flush_total
+    type: uint16_t
+    restore_value: no
+    initial_value: "0"
+  - id: aqi_history_flush_batch
+    type: uint16_t
+    restore_value: no
+    initial_value: "0"
+
+# Fallback clock so samples still get timestamps when HA has been unreachable
+# since boot (ha_time only syncs from HA).
+time:
+  - platform: sntp
+    id: sntp_time
 
 switch:
   - platform: template
@@ -95,95 +119,98 @@ script:
     mode: single
     then:
       - lambda: |-
-          const uint16_t BATCH_SIZE = 200;
-          const uint8_t NS = 15;
-          uint16_t BUF_SIZE = id(aqi_history_buf_size);
-          uint16_t count = id(aqi_history_count);
+          id(aqi_history_flush_id) = millis();
+          id(aqi_history_flush_total) = id(aqi_history_count);
+          id(aqi_history_flush_batch) = 0;
+          if (id(aqi_history_count) > 0)
+            ESP_LOGI("aqi_history", "Flushing %u buffered entries", id(aqi_history_count));
+      - while:
+          condition:
+            lambda: |-
+              auto *api = esphome::api::global_api_server;
+              return id(aqi_history_count) > 0 && id(aqi_history_enabled).state &&
+                     id(aqi_history_buf_size) > 0 && id(aqi_history_values) != nullptr &&
+                     id(aqi_history_timestamps) != nullptr &&
+                     api != nullptr && api->is_connected(true);
+          then:
+            - lambda: |-
+                const uint16_t BATCH_SIZE = 100;
+                const uint8_t NS = 15;
+                // JSON keys for the 15 stored values, in storage order.
+                static const char *const KEYS[NS] = {"q", "c2", "n2", "co", "h2", "c4", "et", "n3",
+                                                     "p1", "p25", "p4", "p10", "tm", "vc", "rh"};
+                static const char *const FMTS[NS] = {"%.0f", "%.0f", "%.2f", "%.2f", "%.2f", "%.2f", "%.2f", "%.2f",
+                                                     "%.1f", "%.1f", "%.1f", "%.1f", "%.1f", "%.0f", "%.0f"};
+                const uint16_t BUF_SIZE = id(aqi_history_buf_size);
+                const uint16_t count = id(aqi_history_count);
+                const uint16_t n = count < BATCH_SIZE ? count : BATCH_SIZE;
+                const uint16_t oldest = (uint16_t)((id(aqi_history_head) + BUF_SIZE - count) % BUF_SIZE);
 
-          if (count == 0 || !id(aqi_history_enabled).state) {
-            ESP_LOGI("aqi_history", "Nothing to flush (count=%u enabled=%d)", count, id(aqi_history_enabled).state);
-            return;
-          }
-          if (BUF_SIZE == 0 || id(aqi_history_values) == nullptr || id(aqi_history_timestamps) == nullptr) {
-            ESP_LOGE("aqi_history", "PSRAM buffer not allocated – cannot flush.");
-            return;
-          }
+                std::string json;
+                json.reserve((size_t)n * 170 + 4);
+                json += '[';
+                char num[24];
+                for (uint16_t i = 0; i < n; i++) {
+                  const uint16_t idx = (uint16_t)((oldest + i) % BUF_SIZE);
+                  const float *vs = id(aqi_history_values) + (size_t)idx * NS;
+                  if (i) json += ',';
+                  snprintf(num, sizeof(num), "{\"ts\":%lu", (unsigned long) id(aqi_history_timestamps)[idx]);
+                  json += num;
+                  // Leave missing readings out rather than sending 0.
+                  for (uint8_t k = 0; k < NS; k++) {
+                    if (std::isnan(vs[k])) continue;
+                    json += ",\"";
+                    json += KEYS[k];
+                    json += "\":";
+                    snprintf(num, sizeof(num), FMTS[k], vs[k]);
+                    json += num;
+                  }
+                  json += '}';
+                }
+                json += ']';
 
-          auto *api_server = esphome::api::global_api_server;
-          if (!api_server || !api_server->is_connected()) {
-            ESP_LOGW("aqi_history", "API not connected – preserving buffer.");
-            return;
-          }
+                const std::string device = App.get_name();
+                const std::string s_count = std::to_string(n);
+                const std::string s_total = std::to_string(id(aqi_history_flush_total));
+                const std::string s_batch = std::to_string(id(aqi_history_flush_batch));
+                const std::string s_flush = std::to_string(id(aqi_history_flush_id));
+                const std::pair<const char *, const std::string *> data[] = {
+                  {"device", &device}, {"count", &s_count}, {"total", &s_total},
+                  {"batch", &s_batch}, {"flush", &s_flush}, {"readings", &json},
+                };
+                // Requires api.homeassistant_services: true (USE_API_HOMEASSISTANT_SERVICES).
+                esphome::api::HomeassistantActionRequest req;
+                req.service = esphome::ProgmemStringRef::from_lit("esphome.aqi_history_batch");
+                req.is_event = true;
+                req.data.init(sizeof(data) / sizeof(data[0]));
+                for (const auto &kv_in : data) {
+                  auto &kv = req.data.emplace_back();
+                  kv.key = esphome::ProgmemStringRef(esphome::StringRef(kv_in.first));
+                  kv.value = esphome::ProgmemStringRef(esphome::StringRef(*kv_in.second));
+                }
+                esphome::api::global_api_server->send_homeassistant_action(req);
 
-          ESP_LOGI("aqi_history", "Flushing %u buffered entries…", count);
-          uint16_t start = (count < BUF_SIZE) ? 0 : id(aqi_history_head);
-          uint16_t batch_index = 0;
-          uint16_t sent = 0;
-
-          while (sent < count) {
-            uint16_t batch_count = (count - sent < BATCH_SIZE) ? (count - sent) : BATCH_SIZE;
-            std::string json;
-            json.reserve((size_t)batch_count * 165 + 4);
-            json += '[';
-
-            for (uint16_t i = 0; i < batch_count; i++) {
-              uint16_t idx = (start + sent + i) % BUF_SIZE;
-              uint32_t ts = id(aqi_history_timestamps)[idx];
-              const float *vs = id(aqi_history_values) + (size_t)idx * NS;
-              auto vf = [](float v) -> float { return std::isnan(v) ? 0.0f : v; };
-              char entry[240];
-              snprintf(entry, sizeof(entry),
-                "{\"ts\":%lu,\"q\":%.0f,\"c2\":%.0f,\"n2\":%.2f,\"co\":%.2f,\"h2\":%.2f,"
-                "\"c4\":%.2f,\"et\":%.2f,\"n3\":%.2f,\"p1\":%.1f,\"p25\":%.1f,\"p4\":%.1f,\"p10\":%.1f,"
-                "\"tm\":%.1f,\"vc\":%.0f,\"rh\":%.0f}",
-                (unsigned long)ts,
-                vf(vs[0]), vf(vs[1]), vf(vs[2]), vf(vs[3]), vf(vs[4]),
-                vf(vs[5]), vf(vs[6]), vf(vs[7]), vf(vs[8]), vf(vs[9]), vf(vs[10]), vf(vs[11]),
-                vf(vs[12]), vf(vs[13]), vf(vs[14]));
-              json += entry;
-              if (i < batch_count - 1) json += ',';
-              App.feed_wdt();
-            }
-            json += ']';
-
-            std::map<std::string, std::string> data;
-            data["device"] = "${name}";
-            data["count"] = std::to_string(batch_count);
-            data["total"] = std::to_string(count);
-            data["batch"] = std::to_string(batch_index);
-            data["readings"] = json;
-            // Requires api.homeassistant_services: true (USE_API_HOMEASSISTANT_SERVICES).
-            {
-              esphome::api::HomeassistantActionRequest req;
-              req.service = esphome::ProgmemStringRef::from_lit("esphome.aqi_history_batch");
-              req.is_event = true;
-              req.data.init(data.size());
-              for (auto &it : data) {
-                auto &kv = req.data.emplace_back();
-                kv.key = esphome::ProgmemStringRef(esphome::StringRef(it.first));
-                kv.value = esphome::ProgmemStringRef(esphome::StringRef(it.second));
-              }
-              api_server->send_homeassistant_action(req);
-            }
-
-            sent += batch_count;
-            batch_index += 1;
-            App.feed_wdt();
-          }
-
-          id(aqi_history_head) = 0;
-          id(aqi_history_count) = 0;
-          ESP_LOGI("aqi_history", "Flush complete; ring buffer cleared.");
-      # Keep the diagnostic sensors current (they use update_interval: never).
-      - component.update: aqi_history_fill_pct
-      - component.update: aqi_history_buffered_count
+                // Sent entries are the oldest ones; dropping them is just count -= n.
+                id(aqi_history_count) = count - n;
+                id(aqi_history_flush_batch) += 1;
+                if (id(aqi_history_count) == 0) {
+                  id(aqi_history_head) = 0;
+                  ESP_LOGI("aqi_history", "Flush complete (%u batches).", id(aqi_history_flush_batch));
+                }
+            # Keep the diagnostic sensors current (they use update_interval: never).
+            - component.update: aqi_history_fill_pct
+            - component.update: aqi_history_buffered_count
+            # Pace batches so the API send buffer can drain.
+            - delay: 500ms
 
 interval:
   - interval: 10s
     then:
       - lambda: |-
           if (!id(aqi_history_enabled).state) return;
-          if (id(ink_ha_connected).state) return;
+          // Only buffer while HA is away (state-subscribed client = HA).
+          auto *api = esphome::api::global_api_server;
+          if (api != nullptr && api->is_connected(true)) return;
 
           static uint32_t last_sample_ms = 0;
           uint32_t now_ms = millis();
@@ -196,6 +223,7 @@ interval:
           uint32_t sample_ts = 0;
           {
             auto t = id(ha_time).now();
+            if (!t.is_valid()) t = id(sntp_time).now();
             if (t.is_valid()) {
               sample_ts = (uint32_t)t.timestamp;
               id(aqi_history_last_epoch) = sample_ts;
@@ -244,24 +272,24 @@ interval:
             id(aqi_history_buf_size) = BUF_SIZE;
           }
 
+          // Missing readings stay NaN; the flush leaves them out of the JSON.
           uint16_t head = id(aqi_history_head);
           float *vs = id(aqi_history_values) + (size_t)head * NS;
-          auto safe = [](float v) -> float { return std::isnan(v) ? 0.0f : v; };
           vs[0] = aqi;
-          vs[1] = safe(id(co2).state);
-          vs[2] = safe(id(no2).state);
-          vs[3] = safe(id(co).state);
-          vs[4] = safe(id(h2).state);
-          vs[5] = safe(id(ch4).state);
-          vs[6] = safe(id(ethanol).state);
-          vs[7] = safe(id(nh3).state);
-          vs[8] = safe(id(pm_1_0).state);
-          vs[9] = safe(id(pm_2_5).state);
-          vs[10] = safe(id(pm_4_0).state);
-          vs[11] = safe(id(pm_10_0).state);
-          vs[12] = safe(id(sen55_temperature).state);
-          vs[13] = safe(id(sen55_voc).state);
-          vs[14] = safe(id(sen55_humidity).state);
+          vs[1] = id(co2).state;
+          vs[2] = id(no2).state;
+          vs[3] = id(co).state;
+          vs[4] = id(h2).state;
+          vs[5] = id(ch4).state;
+          vs[6] = id(ethanol).state;
+          vs[7] = id(nh3).state;
+          vs[8] = id(pm_1_0).state;
+          vs[9] = id(pm_2_5).state;
+          vs[10] = id(pm_4_0).state;
+          vs[11] = id(pm_10_0).state;
+          vs[12] = id(sen55_temperature).state;
+          vs[13] = id(sen55_voc).state;
+          vs[14] = id(sen55_humidity).state;
           id(aqi_history_timestamps)[head] = sample_ts;
           id(aqi_history_head) = (head + 1) % BUF_SIZE;
           if (id(aqi_history_count) < BUF_SIZE) id(aqi_history_count)++;

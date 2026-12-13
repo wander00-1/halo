@@ -32,8 +32,8 @@ script:
     then:
       - lambda: |-
           if (!id(air_ring_switch).state) return;
-          // Let the startup rainbow finish (see the cycleCounter interval).
-          if (id(cycleCounter) <= 30 && !id(ink_ha_connected).state && id(startup_light_blink).state) return;
+          // Wait for the startup sequence to finish (cycleCounter interval in Core).
+          if (id(cycleCounter) <= 30) return;
           float aqi = id(computed_halo_aqi).state;
           if (std::isnan(aqi)) return;  // (air_ring_started stays false until there is an AQI)
 
