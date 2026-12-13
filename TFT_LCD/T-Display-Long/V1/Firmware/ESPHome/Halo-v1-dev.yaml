@@ -48,6 +48,10 @@ packages:
   ble: !include packages/features/ble/ble_stub.yaml
   airq_history: !include packages/features/airq/airq_history.yaml
   page_rotation: !include packages/features/page_rotation/page_rotation.yaml
+  # Dims the backlight and ring at night (sun.sun or fixed hours).
+  night_mode: !include packages/features/night_mode/night_mode.yaml
+  # LED ring glows the current AQI colour (switchable in HA).
+  air_ring: !include packages/features/air_ring/air_ring.yaml
   # Skip http OTA channel in local dev to avoid dual update sources.
   core: !include Halo-v1-Core.yaml
 

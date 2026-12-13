@@ -63,6 +63,10 @@ packages:
   airq_history: !include packages/features/airq/airq_history.yaml
   page_rotation: !include packages/features/page_rotation/page_rotation.yaml
   ota_channel: !include packages/features/ota/ota_channel.yaml
+  # Dims the backlight and ring at night (sun.sun or fixed hours).
+  night_mode: !include packages/features/night_mode/night_mode.yaml
+  # LED ring glows the current AQI colour (switchable in HA).
+  air_ring: !include packages/features/air_ring/air_ring.yaml
 
   # Optional (off by default):
   # weather: !include packages/features/weather/weather_ha.yaml

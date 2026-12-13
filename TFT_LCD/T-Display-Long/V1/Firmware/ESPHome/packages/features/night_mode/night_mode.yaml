@@ -1,0 +1,187 @@
+# Night mode: dim the display backlight and the LED ring at night.
+#
+# "Night Mode" select:
+#   Off                - never dims.
+#   Sunset to Sunrise  - night while Home Assistant's sun.sun is below_horizon
+#                        (uses HA's home location; nothing to configure here).
+#   Fixed Hours        - night from "Night Start Hour" to "Night End Hour".
+#
+# Only ever dims: a backlight or ring already below the night level is left
+# alone. At morning, a level night mode set is restored; a change you made
+# during the night wins.
+
+globals:
+  - id: night_active
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  # Levels to restore in the morning (-1 = nothing saved).
+  - id: night_saved_backlight
+    type: float
+    restore_value: no
+    initial_value: "-1"
+  - id: night_saved_ring
+    type: float
+    restore_value: no
+    initial_value: "-1"
+
+text_sensor:
+  - platform: homeassistant
+    id: night_sun_state
+    entity_id: sun.sun
+    internal: true
+
+select:
+  - platform: template
+    name: "Night Mode"
+    id: night_mode_select
+    icon: mdi:weather-night
+    entity_category: "config"
+    optimistic: true
+    restore_value: true
+    options:
+      - "Off"
+      - "Sunset to Sunrise"
+      - "Fixed Hours"
+    initial_option: "Sunset to Sunrise"
+    on_value:
+      - script.execute: night_mode_check
+
+number:
+  - platform: template
+    name: "Night Start Hour"
+    id: night_start_hour
+    icon: mdi:clock-start
+    entity_category: "config"
+    optimistic: true
+    restore_value: true
+    initial_value: 22
+    min_value: 0
+    max_value: 23
+    step: 1
+    mode: box
+  - platform: template
+    name: "Night End Hour"
+    id: night_end_hour
+    icon: mdi:clock-end
+    entity_category: "config"
+    optimistic: true
+    restore_value: true
+    initial_value: 7
+    min_value: 0
+    max_value: 23
+    step: 1
+    mode: box
+  - platform: template
+    name: "Night Backlight Level"
+    id: night_backlight_level
+    icon: mdi:brightness-4
+    entity_category: "config"
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: 15
+    min_value: 1
+    max_value: 100
+    step: 1
+    mode: box
+  - platform: template
+    name: "Night Ring Brightness"
+    id: night_ring_level
+    icon: mdi:led-on
+    entity_category: "config"
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: 10
+    min_value: 1
+    max_value: 100
+    step: 1
+    mode: box
+
+binary_sensor:
+  - platform: template
+    name: "Night Mode Active"
+    id: night_mode_active
+    icon: mdi:weather-night
+    entity_category: "diagnostic"
+
+script:
+  - id: night_mode_check
+    mode: restart
+    then:
+      - lambda: |-
+          auto mode = id(night_mode_select).current_option();
+          bool night = false;
+          if (mode == "Sunset to Sunrise") {
+            night = id(night_sun_state).state == "below_horizon";
+          } else if (mode == "Fixed Hours") {
+            auto now = id(ha_time).now();
+            if (now.is_valid()) {
+              int start = (int) id(night_start_hour).state;
+              int end = (int) id(night_end_hour).state;
+              int h = now.hour;
+              night = start <= end ? (h >= start && h < end) : (h >= start || h < end);
+            }
+          }
+
+          const float bl_night = id(night_backlight_level).state / 100.0f;
+          const float ring_night = id(night_ring_level).state / 100.0f;
+          auto *bl = id(display_backlight);
+          auto *ring = id(rgb_light);
+          auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+
+          if (night) {
+            // Enforce the cap while night lasts (catches the ring being turned
+            // on later, e.g. by the air-quality ring).
+            if (bl->current_values.is_on()) {
+              float b = bl->current_values.get_brightness();
+              if (b > bl_night + 0.005f) {
+                if (id(night_saved_backlight) < 0) id(night_saved_backlight) = b;
+                auto call = bl->make_call();
+                call.set_brightness(bl_night);
+                call.set_transition_length(1000);
+                call.perform();
+              }
+            }
+            if (ring->current_values.is_on()) {
+              float b = ring->current_values.get_brightness();
+              if (b > ring_night + 0.005f) {
+                if (id(night_saved_ring) < 0) id(night_saved_ring) = b;
+                auto call = ring->make_call();
+                call.set_brightness(ring_night);
+                call.perform();
+              }
+            }
+            if (!id(night_active)) {
+              ESP_LOGI("night", "Night mode on");
+            }
+            id(night_active) = true;
+          } else if (id(night_active)) {
+            // Restore only what night mode set.
+            if (id(night_saved_backlight) >= 0 && bl->current_values.is_on() &&
+                near(bl->current_values.get_brightness(), bl_night)) {
+              auto call = bl->make_call();
+              call.set_brightness(id(night_saved_backlight));
+              call.set_transition_length(1000);
+              call.perform();
+            }
+            if (id(night_saved_ring) >= 0 && ring->current_values.is_on() &&
+                near(ring->current_values.get_brightness(), ring_night)) {
+              auto call = ring->make_call();
+              call.set_brightness(id(night_saved_ring));
+              call.perform();
+            }
+            id(night_saved_backlight) = -1;
+            id(night_saved_ring) = -1;
+            id(night_active) = false;
+            ESP_LOGI("night", "Night mode off");
+          }
+      - binary_sensor.template.publish:
+          id: night_mode_active
+          state: !lambda "return id(night_active);"
+
+interval:
+  - interval: 30s
+    then:
+      - script.execute: night_mode_check
