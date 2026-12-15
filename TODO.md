@@ -10,7 +10,6 @@
 - Open the ESPHome dashboard log viewer: ring must NOT turn off
 - Restart HA: ring must stay as it was
 - Night mode dims backlight and ring after sunset, restores in the morning
-- Night touch wake: at night, a touch brings the screen to day brightness; it dims again 3 min after the last touch ("Night Touch Wake", 0 = off)
 - Humidity now reads much higher (raw ~45 % → ~70 % with the 8 °C offset): compare with a reference hygrometer
 - Temperature vs a reference thermometer; adjust "SEN55 Temperature Offset"
 - AQI tile: EPA colours, steadier (10-min mean)
@@ -28,6 +27,7 @@
 - E-Paper firmware is stale (Arduino 6.9.0, min 2025.2.0); only matters if you build it
 
 ## Done
+- 2026-12-15: Night touch wake ("Night Touch Wake", default 3 min) and "Display Auto Refresh" switch added; touch wake verified on device; web_server version 3 restored in local config
 - 2026-12-14: API encryption added to `Halo-v1-Mine.yaml` (key in secrets), flashed, encrypted handshake verified
 - 2026-12-14: 1.3.0 flashed from this PC (WSL, ~/halo-mine). Verified: screen, colours, info page 1.3.0, refresh button reinit (one harmless SPI "already registered" error, 161 ms)
 - 2026-12-14: Display ported from `qspi_dbi` to ESPHome's `mipi_spi` (branch `feature/mipi-spi-display`, fork 1.3.0); reinit re-runs the generated init sequence; compiles clean on 2026.11.3
