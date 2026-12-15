@@ -92,6 +92,15 @@ globals:
     initial_value: '0'
 
 switch:
+  # Turns the timed display reinit on/off (the "Refresh Display" button still
+  # works). Turn off to see whether the panel still blanks without it.
+  - platform: template
+    name: "Display Auto Refresh"
+    id: display_auto_refresh
+    icon: mdi:monitor-shimmer
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+    entity_category: "config"
   - platform: template
     name: "Startup Light Blink"
     id: startup_light_blink
@@ -181,7 +190,8 @@ interval:
           condition:
             lambda: |-
               static uint32_t last_ms = millis();
-              const uint32_t mins = (uint32_t) id(display_reinit_interval).state;
+              const uint32_t mins = id(display_auto_refresh).state
+                  ? (uint32_t) id(display_reinit_interval).state : 0;
               if (mins == 0 || millis() - last_ms < mins * 60000UL) {
                 if (mins == 0) last_ms = millis();
                 return false;
