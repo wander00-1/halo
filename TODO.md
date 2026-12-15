@@ -10,6 +10,7 @@
 - Open the ESPHome dashboard log viewer: ring must NOT turn off
 - Restart HA: ring must stay as it was
 - Night mode dims backlight and ring after sunset, restores in the morning
+- Night touch wake: at night, a touch brings the screen to day brightness; it dims again 3 min after the last touch ("Night Touch Wake", 0 = off)
 - Humidity now reads much higher (raw ~45 % → ~70 % with the 8 °C offset): compare with a reference hygrometer
 - Temperature vs a reference thermometer; adjust "SEN55 Temperature Offset"
 - AQI tile: EPA colours, steadier (10-min mean)
