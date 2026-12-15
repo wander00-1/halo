@@ -9,6 +9,10 @@
 # Only ever dims: a backlight or ring already below the night level is left
 # alone. At morning, a level night mode set is restored; a change you made
 # during the night wins.
+#
+# Touch wake: touching the screen at night brings the backlight back to its
+# day level for "Night Touch Wake" minutes (each touch restarts the timer),
+# then it dims again. 0 turns this off. The LED ring stays dimmed.
 
 globals:
   - id: night_active
@@ -24,6 +28,11 @@ globals:
     type: float
     restore_value: no
     initial_value: "-1"
+  # millis() until which a touch keeps the backlight up (0 = not woken).
+  - id: night_wake_until
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
 
 text_sensor:
   - platform: homeassistant
@@ -86,6 +95,19 @@ number:
     step: 1
     mode: box
   - platform: template
+    name: "Night Touch Wake"
+    id: night_touch_wake
+    icon: mdi:gesture-tap
+    entity_category: "config"
+    unit_of_measurement: "min"
+    optimistic: true
+    restore_value: true
+    initial_value: 3
+    min_value: 0
+    max_value: 30
+    step: 1
+    mode: box
+  - platform: template
     name: "Night Ring Brightness"
     id: night_ring_level
     icon: mdi:led-on
@@ -131,10 +153,16 @@ script:
           auto *ring = id(rgb_light);
           auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
 
+          // A touch-wake in progress keeps the backlight up; the ring is
+          // still capped below.
+          const bool woken = id(night_wake_until) != 0 &&
+                             (int32_t) (id(night_wake_until) - millis()) > 0;
+          if (!woken) id(night_wake_until) = 0;
+
           if (night) {
             // Enforce the cap while night lasts (catches the ring being turned
             // on later, e.g. by the air-quality ring).
-            if (bl->current_values.is_on()) {
+            if (bl->current_values.is_on() && !woken) {
               float b = bl->current_values.get_brightness();
               if (b > bl_night + 0.005f) {
                 if (id(night_saved_backlight) < 0) id(night_saved_backlight) = b;
@@ -174,6 +202,7 @@ script:
             }
             id(night_saved_backlight) = -1;
             id(night_saved_ring) = -1;
+            id(night_wake_until) = 0;
             id(night_active) = false;
             ESP_LOGI("night", "Night mode off");
           }
@@ -181,7 +210,46 @@ script:
           id: night_mode_active
           state: !lambda "return id(night_active);"
 
+  # Touch at night: raise the backlight to its day level for a few minutes.
+  - id: night_touch_wake_start
+    then:
+      - lambda: |-
+          const uint32_t mins = (uint32_t) id(night_touch_wake).state;
+          if (!id(night_active) || mins == 0) return;
+          auto *bl = id(display_backlight);
+          if (!bl->current_values.is_on()) return;  // switched off by hand: leave it
+          const bool was_woken = id(night_wake_until) != 0;
+          id(night_wake_until) = millis() + mins * 60000UL;
+          if (was_woken) return;  // already up; the timer was just extended
+          // Day level: what night mode dimmed from, else full brightness.
+          float day = id(night_saved_backlight) >= 0 ? id(night_saved_backlight) : 1.0f;
+          if (bl->current_values.get_brightness() + 0.005f >= day) return;
+          if (id(night_saved_backlight) < 0)
+            id(night_saved_backlight) = bl->current_values.get_brightness();
+          ESP_LOGI("night", "Touch wake for %u min", (unsigned) mins);
+          auto call = bl->make_call();
+          call.set_brightness(day);
+          call.set_transition_length(300);
+          call.perform();
+
 interval:
   - interval: 30s
     then:
       - script.execute: night_mode_check
+  # Watch for touches (Core records each one in last_touch_time) and end the
+  # wake on time instead of waiting for the next 30 s check.
+  - interval: 250ms
+    then:
+      - lambda: |-
+          static uint32_t seen = 0;
+          const uint32_t t = id(last_touch_time);
+          if (t != seen) {
+            seen = t;
+            if (t != 0) id(night_touch_wake_start).execute();
+          }
+          if (id(night_wake_until) != 0 &&
+              (int32_t) (id(night_wake_until) - millis()) <= 0) {
+            id(night_wake_until) = 0;
+            ESP_LOGI("night", "Touch wake over");
+            id(night_mode_check).execute();
+          }
