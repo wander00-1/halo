@@ -1,7 +1,7 @@
 # TODO
 
 ## Check on the device (fork 1.3.0, branch feature/mipi-spi-display)
-- Leave it running > 24 h: no blank screen
+- Turn "Display Auto Refresh" off and leave it > 24 h: if the screen never blanks, the reinit isn't needed with mipi_spi (leave it off, or remove it later); if it blanks, turn it back on
 - Then merge to main, switch `Halo-v1-Mine.yaml` refs back to `@main` (components list stays `[ws2812_bitbang]`)
 
 ## Check on the device (fork 1.2.0)
